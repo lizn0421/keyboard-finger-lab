@@ -125,6 +125,9 @@
   };
   const lessonDialog = $("lesson-dialog");
   const courseContent = $("course-content");
+  const statsDialog = $("stats-dialog");
+  const statsPanel = $("stats-panel");
+  const narrowLayout = window.matchMedia("(max-width: 680px)");
   const compactLayout = window.matchMedia("(max-width: 1090px)");
   const lessonButtons = new Map();
 
@@ -174,33 +177,111 @@
   function formatSpeed(speed) { return isImeLesson() ? `${speed} 字/分` : `${speed} WPM`; }
   function getWeakCodes() { return Object.entries(progress.errorCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([code]) => code); }
   function getShiftCode(code) { return (FINGER_BY_CODE[code] || "").startsWith("left") ? "ShiftRight" : "ShiftLeft"; }
-  function renderHands() {
-    const fingers = [
-      ["pinky", 20, 35, 60, "小指", -20], ["ring", 47, 15, 80, "无名指", -8],
-      ["middle", 74, 4, 91, "中指", 3], ["index", 101, 20, 75, "食指", 17]
-    ];
-    $("hand-guide").innerHTML = ["left", "right"].map((side) => {
-      const content = fingers.map(([name, x, y, height, label, angle]) => {
-        const id = `${side}-${name}`;
-        return `<g transform="rotate(${angle} ${x + 10.5} ${y + height})"><g class="hand-finger" data-hand-finger="${id}" style="--hand-color:${FINGER_INFO[id].color}"><title>${side === "left" ? "左手" : "右手"}${label}</title><rect x="${x}" y="${y}" width="21" height="${height}" rx="10.5"/><circle class="hand-tip" cx="${x + 10.5}" cy="${y + 13}" r="5"/></g></g>`;
-      }).join("");
-      return `<svg viewBox="-15 0 210 170" aria-hidden="true"><g ${side === "right" ? 'transform="translate(180 0) scale(-1 1)"' : ""}><path class="hand-palm" d="M20 85 Q20 76 34 78 L111 78 L133 69 Q148 63 151 77 Q154 85 144 96 L127 119 Q121 131 112 139 L111 157 L44 157 L42 135 Q19 119 18 101 Z"/>${content}<g transform="rotate(55 137 96)"><g class="hand-finger" data-hand-finger="${side}-thumb" style="--hand-color:var(--accent)"><title>${side === "left" ? "左手" : "右手"}拇指</title><rect x="126" y="59" width="23" height="57" rx="11.5"/><circle class="hand-tip" cx="137.5" cy="72" r="5"/></g></g><path class="hand-crease" d="M43 108 Q79 96 107 111 M54 140 L99 140"/></g></svg>`;
+  const HANDS = [
+    { side: "left", direction: 1, home: ["KeyA", "KeyS", "KeyD", "KeyF"] },
+    { side: "right", direction: -1, home: ["Semicolon", "KeyL", "KeyK", "KeyJ"] }
+  ];
+  const FINGER_ORDER = ["pinky", "ring", "middle", "index", "thumb"];
+  let keyboardGeometry;
+  let pressedHandItem;
+  let handPressTimer;
+
+  function measureKeyboard() {
+    const bounds = $("keyboard-stage").getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const keys = {};
+    el.keyboard.querySelectorAll(".key").forEach((key) => {
+      const box = key.getBoundingClientRect();
+      keys[key.dataset.code] = {
+        x: box.left + box.width / 2 - bounds.left,
+        y: box.top + box.height / 2 - bounds.top
+      };
+    });
+    keyboardGeometry = {
+      keys,
+      pitch: keys.KeyD.x - keys.KeyS.x,
+      row: keys.KeyF.y - keys.KeyR.y,
+      height: bounds.height
+    };
+    $("hand-guide").setAttribute("viewBox", `0 0 ${bounds.width} ${bounds.height}`);
+    if (!isImeLesson()) updateHands(sequence[cursor]);
+  }
+
+  function handTargets(item) {
+    if (!item) return {};
+    const finger = FINGER_BY_CODE[item.code];
+    const targets = { [finger === "thumbs" ? "left-thumb" : finger]: item.code };
+    if (item.requiresShift) {
+      const shift = getShiftCode(item.code);
+      targets[shift === "ShiftLeft" ? "left-pinky" : "right-pinky"] = shift;
+    }
+    return targets;
+  }
+
+  function drawHand({ side, direction, home }, targets, contacts) {
+    const { keys, pitch, row, height } = keyboardGeometry;
+    const outer = keys[home[0]];
+    const inner = keys[home[3]];
+    const center = (outer.x + inner.x) / 2;
+    const palmX = (offset) => center + offset * pitch * direction;
+    const knuckles = outer.y + row * .84;
+    const wrist = height - 3;
+    const palm = `M ${palmX(-1.48)} ${knuckles - row * .14}
+      Q ${center} ${knuckles - row * .63} ${palmX(1.48)} ${knuckles - row * .06}
+      C ${palmX(2.07)} ${knuckles + row * .35} ${palmX(1.52)} ${wrist - row * .65} ${palmX(.78)} ${wrist - row * .26}
+      Q ${palmX(.58)} ${wrist} ${palmX(.32)} ${wrist}
+      L ${palmX(-.82)} ${wrist}
+      Q ${palmX(-1.04)} ${wrist} ${palmX(-1.04)} ${wrist - row * .23}
+      C ${palmX(-1.11)} ${wrist - row * .65} ${palmX(-1.88)} ${knuckles + row * .65} ${palmX(-1.48)} ${knuckles - row * .14} Z`;
+    const fingers = FINGER_ORDER.map((name, index) => {
+      const id = `${side}-${name}`;
+      const thumb = name === "thumb";
+      const code = contacts[id] || targets[id];
+      const contact = Boolean(contacts[id]);
+      const base = thumb
+        ? { x: inner.x + direction * pitch * .21, y: knuckles + row * .58 }
+        : { x: center + (keys[home[index]].x - center) * .85, y: knuckles + row * .05 };
+      const rest = thumb
+        ? { x: inner.x + direction * pitch * .95, y: keys.Space.y }
+        : keys[home[index]];
+      const destination = code && code !== "Space" ? keys[code] : rest;
+      const shiftInset = code === "ShiftLeft" || code === "ShiftRight" ? direction * pitch * .6 : 0;
+      const tip = { x: destination.x + shiftInset, y: destination.y - row * (contact ? .11 : .21) };
+      const width = Math.min(row, pitch) * (thumb ? .44 : .47);
+      const curve = `M ${base.x} ${base.y}
+        Q ${base.x + (tip.x - base.x) * .24} ${tip.y + (base.y - tip.y) * .46} ${tip.x} ${tip.y}`;
+      const color = thumb ? "var(--accent)" : FINGER_INFO[id].color;
+      return `<g class="hand-finger${code ? " reaching" : ""}${contact ? " contacting" : ""}" data-hand-finger="${id}" data-key="${code || ""}" style="--hand-color:${color};--finger-width:${width}px">
+        <path class="finger-outline" d="${curve}"/><path class="finger-body" d="${curve}"/>
+        <ellipse class="hand-tip" cx="${tip.x}" cy="${tip.y}" rx="${width * .31}" ry="${width * .23}"/>
+      </g>`;
     }).join("");
+    return `<g class="typing-hand" data-hand="${side}">
+      <path class="hand-palm" d="${palm}"/>
+      <path class="hand-crease" d="M ${palmX(-1.02)} ${knuckles + row * .38} Q ${center} ${knuckles + row * .17} ${palmX(.81)} ${knuckles + row * .56}"/>
+      ${fingers}
+    </g>`;
   }
 
   function updateHands(item) {
-    const guide = $("hand-guide");
-    guide.querySelectorAll(".hand-finger.active").forEach((node) => node.classList.remove("active"));
-    if (isImeLesson()) {
-      guide.setAttribute("aria-label", "中文输入法模式，不指定拼音键位手指");
-      return;
-    }
-    if (!item) { guide.setAttribute("aria-label", "练习完成，双手回到基准位"); return; }
-    const fingerId = FINGER_BY_CODE[item.code];
-    const ids = fingerId === "thumbs" ? ["left-thumb", "right-thumb"] : [fingerId];
-    if (item.requiresShift) ids.push(getShiftCode(item.code) === "ShiftLeft" ? "left-pinky" : "right-pinky");
-    ids.forEach((id) => guide.querySelector(`[data-hand-finger="${id}"]`)?.classList.add("active"));
-    guide.setAttribute("aria-label", `${FINGER_INFO[fingerId]?.name || "手指"}输入${formatExpected(item)}${item.requiresShift ? "，另一只手小指按住 Shift" : ""}${fingerId === "thumbs" ? "，左右拇指任选一只" : ""}`);
+    if (!keyboardGeometry) return;
+    const targets = handTargets(item);
+    const contacts = handTargets(pressedHandItem);
+    // A finger finishing a press briefly takes precedence over its next cue.
+    $("hand-shapes").innerHTML = HANDS.map((hand) => drawHand(hand, targets, contacts)).join("");
+    const finger = item && FINGER_INFO[FINGER_BY_CODE[item.code]];
+    $("hand-guide").setAttribute("aria-label", finger
+      ? `${finger.name}移向${formatExpected(item)}${item.requiresShift ? "，另一只手小指按 Shift" : ""}`
+      : "双手回到键盘基准位");
+  }
+
+  function showHandPress(item) {
+    pressedHandItem = item;
+    window.clearTimeout(handPressTimer);
+    handPressTimer = window.setTimeout(() => {
+      pressedHandItem = null;
+      if (!isImeLesson()) updateHands(sequence[cursor]);
+    }, 140);
   }
 
   function renderKeyboard() {
@@ -213,16 +294,15 @@
         key.className = `key ${size || ""} ${code === "KeyF" || code === "KeyJ" ? "home-key" : ""}`;
         key.dataset.code = code;
         key.dataset.finger = FINGER_BY_CODE[code] || "";
+        const main = document.createElement("span");
+        main.className = "key-main";
+        main.textContent = label;
+        key.appendChild(main);
         if (shiftLabel) {
-          const main = document.createElement("span");
           const shifted = document.createElement("span");
-          main.className = "key-main";
           shifted.className = "key-shift-label";
-          main.textContent = label;
           shifted.textContent = shiftLabel;
-          key.append(main, shifted);
-        } else {
-          key.textContent = label;
+          key.appendChild(shifted);
         }
         rowEl.appendChild(key);
       });
@@ -341,6 +421,7 @@
     if (!item) {
       el.nextKey.textContent = "✓";
       el.fingerName.textContent = "本轮完成";
+      el.fingerName.removeAttribute("title");
       el.fingerHint.textContent = "双手回到基准位。";
       return;
     }
@@ -348,7 +429,8 @@
     const shiftCode = item.requiresShift ? getShiftCode(item.code) : "";
     el.nextKey.textContent = formatExpected(item);
     el.fingerName.textContent = finger.name;
-    el.fingerHint.textContent = item.requiresShift ? `另一只手用小指按住${formatKey(shiftCode)}。` : `${finger.name}负责 ${finger.hint}。`;
+    el.fingerName.title = finger.hint;
+    el.fingerHint.textContent = item.requiresShift ? `另一只手用小指按住${formatKey(shiftCode)}` : "F / J 是食指回位键";
     el.fingerDot.style.background = finger.color;
     const key = document.querySelector(`.key[data-code="${item.code}"]`);
     if (key) key.classList.add("target");
@@ -442,6 +524,8 @@
     setState("准备开始", "ready");
     setFeedback(message);
     el.target.scrollTop = 0;
+    window.clearTimeout(handPressTimer);
+    pressedHandItem = null;
     renderPractice();
   }
 
@@ -480,7 +564,7 @@
   }
 
   function handleKeydown(event) {
-    if (lessonDialog.open || isImeLesson() || !active || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (lessonDialog.open || statsDialog.open || isImeLesson() || !active || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target instanceof Element && event.target.closest("button, a, input, textarea, select")) return;
     const expected = sequence[cursor];
     if (!expected) return;
@@ -497,6 +581,7 @@
       correct += 1;
       cursor += 1;
       flashKey(event.code, "key-correct");
+      showHandPress(expected);
       if (cursor === sequence.length) { completePractice(); return; }
       setFeedback("保持节奏，接着按下一键。", "success", false);
     } else {
@@ -575,6 +660,19 @@
     }
   }
 
+  function syncStatsLocation() {
+    if (narrowLayout.matches) {
+      statsDialog.appendChild(statsPanel);
+    } else {
+      if (statsDialog.open) statsDialog.close();
+      $("stats-sidebar").appendChild(statsPanel);
+    }
+  }
+
+  function restorePracticeFocus() {
+    if (active) (isImeLesson() ? el.imeInput : el.target).focus({ preventScroll: true });
+  }
+
   function resetAllProgress() {
     if (!window.confirm("确定清除累计完成次数、速度和错键记录吗？")) return;
     progress = emptyProgress();
@@ -590,9 +688,11 @@
     if (currentButton) currentButton.focus();
   });
   $("close-lessons").addEventListener("click", () => lessonDialog.close());
-  lessonDialog.addEventListener("close", () => {
-    if (active) (isImeLesson() ? el.imeInput : el.target).focus({ preventScroll: true });
-  });
+  lessonDialog.addEventListener("close", restorePracticeFocus);
+  $("show-stats").addEventListener("click", () => statsDialog.showModal());
+  $("close-stats").addEventListener("click", () => statsDialog.close());
+  statsDialog.addEventListener("close", restorePracticeFocus);
+  narrowLayout.addEventListener("change", syncStatsLocation);
   compactLayout.addEventListener("change", syncCourseLocation);
   el.restart.addEventListener("click", () => resetPractice("本轮已重置，点击「开始练习」再来一轮。"));
   el.next.addEventListener("click", nextLesson);
@@ -615,10 +715,11 @@
   });
   document.addEventListener("keydown", handleKeydown);
 
-  renderHands();
   renderKeyboard();
+  new ResizeObserver(measureKeyboard).observe($("keyboard-stage"));
   renderLessonDirectory();
   syncCourseLocation();
+  syncStatsLocation();
   renderHistory();
   selectLesson(LESSONS[0]);
 })();

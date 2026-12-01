@@ -2,12 +2,12 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#101b29" />
     <meta name="description" content="十指练习台：从基准键位开始，逐步建立正确键盘指法。" />
     <title>十指练习台</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b8f5dd'/%3E%3Cg fill='%23101b29'%3E%3Crect x='14' y='16' width='15' height='14' rx='3'/%3E%3Crect x='35' y='16' width='15' height='14' rx='3'/%3E%3Crect x='14' y='36' width='36' height='12' rx='3'/%3E%3C/g%3E%3C/svg%3E" />
-    <link rel="stylesheet" href="./style.css?v=workspace-1" />
+    <link rel="stylesheet" href="./style.css?v=hand-placement-1" />
   </head>
   <body>
     <header class="site-header">
@@ -19,7 +19,7 @@
         </div>
         <nav class="topbar-actions" aria-label="页面导航">
           <button id="choose-lesson" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="lesson-dialog">选课程 <span aria-hidden="true">⌄</span></button>
-          <a class="text-button" href="#records">练习记录 <span aria-hidden="true">↓</span></a>
+          <button id="show-stats" class="text-button" type="button" aria-haspopup="dialog" aria-controls="stats-dialog">练习数据</button>
         </nav>
       </div>
     </header>
@@ -40,6 +40,7 @@
           </div>
         </aside>
         <dialog id="lesson-dialog" class="lesson-panel" aria-labelledby="course-heading"></dialog>
+        <dialog id="stats-dialog" class="lesson-panel" aria-label="练习数据"></dialog>
 
         <section id="practice" class="training-panel" aria-labelledby="lesson-title" tabindex="-1">
           <div class="training-head">
@@ -79,7 +80,7 @@
             <div class="keyboard-heading">
               <div>
                 <h3 id="keyboard-title">键盘指法</h3>
-                <p class="keyboard-caption">F / J 是食指回位键</p>
+                <p id="finger-hint" class="keyboard-caption">F / J 是食指回位键</p>
               </div>
               <div class="focus-card">
                 <span class="finger-dot" id="finger-dot" aria-hidden="true"></span>
@@ -87,7 +88,18 @@
                 <div class="next-key"><span>下一键</span><kbd id="next-key-label">f</kbd></div>
               </div>
             </div>
-            <div id="keyboard" class="keyboard" role="img" aria-label="标准 QWERTY 键盘示意"></div>
+            <div id="keyboard-stage" class="keyboard-stage">
+              <div id="keyboard" class="keyboard" role="img" aria-label="标准 QWERTY 键盘示意"></div>
+              <svg id="hand-guide" class="hand-guide" role="img" aria-label="双手放在键盘基准位">
+                <defs>
+                  <linearGradient id="hand-fill" x2="0" y2="1">
+                    <stop stop-color="#7eccc8" stop-opacity=".42" />
+                    <stop offset="1" stop-color="#599797" stop-opacity=".22" />
+                  </linearGradient>
+                </defs>
+                <g id="hand-shapes"></g>
+              </svg>
+            </div>
             <div class="finger-legend" aria-label="手指颜色说明">
               <span><i class="legend-dot lp"></i>左小指</span>
               <span><i class="legend-dot lr"></i>左无名指</span>
@@ -101,45 +113,44 @@
           </section>
         </section>
 
-        <aside class="stats-panel" aria-label="练习数据和手指提示">
-          <section class="round-stats" aria-labelledby="stats-heading">
-            <h2 id="stats-heading">本轮数据</h2>
-            <dl class="live-stats">
-              <div><dt>正确率</dt><dd id="accuracy-value">—</dd></div>
-              <div><dt>速度</dt><dd id="speed-value">—</dd></div>
-              <div><dt>错误</dt><dd id="mistakes-value">0</dd></div>
-              <div><dt>进度</dt><dd id="progress-value">0%</dd></div>
-            </dl>
-            <div class="meter" role="progressbar" aria-label="本轮练习进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-              <span id="progress-bar"></span>
-            </div>
-          </section>
+        <div id="stats-sidebar">
+          <aside id="stats-panel" class="stats-panel" aria-label="练习数据">
+            <section class="round-stats" aria-labelledby="stats-heading">
+              <div class="panel-heading">
+                <h2 id="stats-heading">本轮数据</h2>
+                <button id="close-stats" class="text-button" type="button" aria-label="关闭练习数据">关闭</button>
+              </div>
+              <dl class="live-stats">
+                <div><dt>正确率</dt><dd id="accuracy-value">—</dd></div>
+                <div><dt>速度</dt><dd id="speed-value">—</dd></div>
+                <div><dt>错误</dt><dd id="mistakes-value">0</dd></div>
+                <div><dt>进度</dt><dd id="progress-value">0%</dd></div>
+              </dl>
+              <div class="meter" role="progressbar" aria-label="本轮练习进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span id="progress-bar"></span>
+              </div>
+            </section>
 
-          <section id="records" class="history-card" aria-labelledby="records-heading" tabindex="-1">
-            <div class="panel-heading">
-              <h2 id="records-heading">累计记录</h2>
-              <button id="reset-progress" class="text-button danger" type="button">清除</button>
-            </div>
-            <dl class="history-list">
-              <div><dt>完成练习</dt><dd id="completed-value">0 次</dd></div>
-              <div><dt>最佳速度</dt><dd id="best-speed-value">—</dd></div>
-              <div><dt>常错按键</dt><dd id="weak-keys-value">暂无</dd></div>
-            </dl>
-          </section>
+            <section id="records" class="history-card" aria-labelledby="records-heading" tabindex="-1">
+              <div class="panel-heading">
+                <h2 id="records-heading">累计记录</h2>
+                <button id="reset-progress" class="text-button danger" type="button">清除</button>
+              </div>
+              <dl class="history-list">
+                <div><dt>完成练习</dt><dd id="completed-value">0 次</dd></div>
+                <div><dt>最佳速度</dt><dd id="best-speed-value">—</dd></div>
+                <div><dt>常错按键</dt><dd id="weak-keys-value">暂无</dd></div>
+              </dl>
+            </section>
 
-          <section class="hand-panel" aria-labelledby="hands-heading">
-            <h2 id="hands-heading">双手指位</h2>
-            <div id="hand-guide" class="hand-guide" role="img" aria-label="双手指法提示"></div>
-            <div class="hand-labels" aria-hidden="true"><span>左手</span><span>右手</span></div>
-            <p id="finger-hint" class="finger-hint"></p>
-          </section>
-        </aside>
+            <footer class="stats-note">
+              <p id="notice-text">英文课程请使用实体 QWERTY 键盘。</p>
+              <p>练习记录仅存于此浏览器。</p>
+            </footer>
+          </aside>
+        </div>
       </div>
-      <footer class="footer">
-        <p id="notice-text">英文课程请使用实体 QWERTY 键盘。</p>
-        <p>练习记录仅存于此浏览器。</p>
-      </footer>
     </main>
-    <script src="./app.js?v=workspace-1"></script>
+    <script src="./app.js?v=hand-placement-1"></script>
   </body>
 </html>
