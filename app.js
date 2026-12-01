@@ -2,7 +2,7 @@
   "use strict";
 
   const STORAGE_KEY = "ten-finger-lab-v1";
-  const DEFAULT_PROGRESS = { completed: 0, bestWpm: 0, bestCpm: 0, errorCounts: {}, completedLessons: [] };
+  const emptyProgress = () => ({ completed: 0, bestWpm: 0, bestCpm: 0, errorCounts: {}, completedLessons: [] });
   const FINGER_INFO = {
     "left-pinky": { name: "左手小指", hint: "Q、A、Z 及左侧边键", color: "var(--lp)" },
     "left-ring": { name: "左手无名指", hint: "W、S、X", color: "var(--lr)" },
@@ -118,11 +118,15 @@
   const $ = (id) => document.getElementById(id);
   const el = {
     lessonList: $("lesson-list"), lessonCount: $("lesson-count"), lessonKicker: $("lesson-kicker"), lessonTitle: $("lesson-title"), lessonDescription: $("lesson-description"),
-    state: $("session-state"), focusLabel: $("focus-label"), fingerDot: $("finger-dot"), fingerName: $("finger-name"), fingerHint: $("finger-hint"), nextKey: $("next-key-label"), targetLabel: $("target-label"), target: $("target-line"), feedback: $("feedback"), notice: $("notice-text"),
+    state: $("session-state"), fingerDot: $("finger-dot"), fingerName: $("finger-name"), fingerHint: $("finger-hint"), nextKey: $("next-key-label"), target: $("target-line"), feedback: $("feedback"), notice: $("notice-text"), announcement: $("practice-announcement"),
     start: $("start-button"), restart: $("restart-button"), next: $("next-button"), keyboard: $("keyboard"), accuracy: $("accuracy-value"), speed: $("speed-value"), mistakes: $("mistakes-value"),
-    progress: $("progress-value"), progressBar: $("progress-bar"), completed: $("completed-value"), bestSpeed: $("best-speed-value"), weakKeys: $("weak-keys-value"), coaching: $("coaching-text"),
+    progress: $("progress-value"), progressBar: $("progress-bar"), completed: $("completed-value"), bestSpeed: $("best-speed-value"), weakKeys: $("weak-keys-value"),
     weakButton: $("weak-keys-button"), blindToggle: $("blind-toggle"), resetProgress: $("reset-progress"), imePractice: $("ime-practice"), imeInput: $("ime-input"), imeProgressHint: $("ime-progress-hint"), imeInputCount: $("ime-input-count")
   };
+  const lessonDialog = $("lesson-dialog");
+  const courseContent = $("course-content");
+  const compactLayout = window.matchMedia("(max-width: 1090px)");
+  const lessonButtons = new Map();
 
   let progress = loadProgress();
   let currentLesson = LESSONS[0];
@@ -130,22 +134,27 @@
   let cursor = 0;
   let active = false;
   let startedAt = 0;
+  let finishedAt = 0;
   let correct = 0;
   let mistakes = 0;
-  let blindMode = false;
   let imeComposing = false;
   let lastImeValue = "";
+  let targetChars = [];
+  let renderedCursor = 0;
   const keyFlashTimers = new Map();
 
   function loadProgress() {
-    try { return { ...DEFAULT_PROGRESS, ...JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") }; }
-    catch { return { ...DEFAULT_PROGRESS }; }
+    try { return { ...emptyProgress(), ...JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") }; }
+    catch { return emptyProgress(); }
   }
-  function saveProgress() { localStorage.setItem(STORAGE_KEY, JSON.stringify(progress)); }
+  function saveProgress() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(progress)); }
+    catch { el.notice.textContent = "此浏览器当前无法保存练习记录。"; }
+  }
   function isImeLesson() { return currentLesson.mode === "ime"; }
   function formatKey(code) { return DISPLAY_BY_CODE[code] || code.replace(/^Key|^Digit/, ""); }
   function formatExpected(item) {
-    const label = item.char === " " ? "Space" : item.char;
+    const label = item.char === " " ? "空格" : formatKey(item.code);
     return item.requiresShift ? `Shift + ${label}` : label;
   }
   function sequenceFromText(text) {
@@ -157,8 +166,12 @@
       .filter(Boolean);
   }
   function getAccuracy() { const attempts = correct + mistakes; return attempts ? Math.round((correct / attempts) * 100) : 0; }
-  function getWpm() { if (!startedAt || !correct) return 0; const minutes = Math.max((Date.now() - startedAt) / 60000, 1 / 600); return Math.round((correct / 5) / minutes); }
-  function getCpm() { if (!startedAt || !correct) return 0; const minutes = Math.max((Date.now() - startedAt) / 60000, 1 / 600); return Math.round(correct / minutes); }
+  function getSpeed() {
+    if (!startedAt || !correct) return 0;
+    const minutes = Math.max(((finishedAt || Date.now()) - startedAt) / 60000, 1 / 600);
+    return Math.round(correct / (isImeLesson() ? minutes : 5 * minutes));
+  }
+  function formatSpeed(speed) { return isImeLesson() ? `${speed} 字/分` : `${speed} WPM`; }
   function getWeakCodes() { return Object.entries(progress.errorCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([code]) => code); }
   function getShiftCode(code) { return (FINGER_BY_CODE[code] || "").startsWith("left") ? "ShiftRight" : "ShiftLeft"; }
   function renderHands() {
@@ -217,17 +230,43 @@
     });
   }
 
-  function renderLessons() {
-    el.lessonList.innerHTML = "";
-    LESSONS.forEach((lesson, index) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `lesson-item ${lesson.id === currentLesson.id ? "active" : ""}`;
-      button.innerHTML = `<span class="lesson-number">${String(index + 1).padStart(2, "0")}</span><span><strong>${lesson.title}</strong><span>${lesson.subtitle}</span></span>`;
-      button.addEventListener("click", () => selectLesson(lesson));
-      el.lessonList.appendChild(button);
+  function renderLessonDirectory() {
+    const groups = [
+      { title: "键位基础", start: 0, end: 6 },
+      { title: "数字与符号", start: 6, end: 11 },
+      { title: "长文挑战", start: 11, end: LESSONS.length }
+    ];
+    groups.forEach(({ title, start, end }) => {
+      const section = document.createElement("section");
+      section.className = "lesson-group";
+      const heading = document.createElement("h3");
+      heading.textContent = title;
+      section.appendChild(heading);
+      LESSONS.slice(start, end).forEach((lesson, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "lesson-item";
+        button.title = lesson.subtitle;
+        button.innerHTML = `<span class="lesson-number" aria-hidden="true">${String(start + index + 1).padStart(2, "0")}</span><span>${lesson.title}</span><span class="lesson-check" aria-hidden="true"></span>`;
+        button.addEventListener("click", () => selectLesson(lesson));
+        lessonButtons.set(lesson.id, button);
+        section.appendChild(button);
+      });
+      el.lessonList.appendChild(section);
     });
-    el.lessonCount.textContent = `${progress.completedLessons.length} / ${LESSONS.length}`;
+  }
+
+  function renderLessons() {
+    let completed = 0;
+    LESSONS.forEach((lesson) => {
+      const button = lessonButtons.get(lesson.id);
+      const done = progress.completedLessons.includes(lesson.id);
+      if (done) completed += 1;
+      button.setAttribute("aria-current", String(lesson.id === currentLesson.id));
+      button.setAttribute("aria-label", `${lesson.title}${done ? "，已完成" : ""}`);
+      button.lastElementChild.textContent = done ? "✓" : "";
+    });
+    el.lessonCount.textContent = `已完成 ${completed} / ${LESSONS.length} 课`;
   }
 
   function renderHistory() {
@@ -235,35 +274,37 @@
     const speeds = [progress.bestWpm ? `${progress.bestWpm} WPM` : "", progress.bestCpm ? `${progress.bestCpm} 字/分` : ""].filter(Boolean);
     el.completed.textContent = `${progress.completed} 次`;
     el.bestSpeed.textContent = speeds.join(" · ") || "—";
-    el.weakKeys.textContent = weak.length ? weak.map(formatKey).join(" · ") : "还没有";
-    if (progress.completed === 0) el.coaching.textContent = "先只盯住正确率。连续两次达到 96%，再追求速度。";
-    else if (weak.length) el.coaching.textContent = `下次优先慢练 ${weak.map(formatKey).join("、")}；按错后不要着急补速度。`;
-    else el.coaching.textContent = "很好，继续让每根手指从基准位出发，再回到基准位。";
+    el.weakKeys.textContent = weak.length ? weak.map(formatKey).join(" · ") : "暂无";
+    el.weakButton.disabled = !weak.length;
+  }
+
+  function buildTarget() {
+    const fragment = document.createDocumentFragment();
+    targetChars = sequence.map((item) => {
+      const char = isImeLesson() ? item : item.char;
+      const span = document.createElement("span");
+      span.className = char === " " ? "target-char space pending" : "target-char pending";
+      span.textContent = char;
+      fragment.appendChild(span);
+      return span;
+    });
+    el.target.replaceChildren(fragment);
+    el.target.scrollTop = 0;
+    renderedCursor = 0;
   }
 
   function renderTarget() {
-    el.target.innerHTML = "";
-    sequence.forEach((item, index) => {
-      const span = document.createElement("span");
-      span.className = `target-char ${item.char === " " ? "space" : ""} ${index < cursor ? "correct" : index === cursor ? "current" : "pending"}`;
-      span.textContent = item.char === " " ? "\u00a0" : item.char;
-      el.target.appendChild(span);
-    });
-  }
-
-  function renderImeTarget() {
-    const targetChars = [...currentLesson.text];
-    el.target.innerHTML = "";
-    targetChars.forEach((char, index) => {
-      const span = document.createElement("span");
-      span.className = `target-char ${char === " " ? "space" : ""} ${index < cursor ? "correct" : index === cursor ? "current" : "pending"}`;
-      span.textContent = char === " " ? "\u00a0" : char;
-      el.target.appendChild(span);
-    });
+    const last = Math.min(Math.max(cursor, renderedCursor), targetChars.length - 1);
+    for (let index = Math.min(cursor, renderedCursor); index <= last; index += 1) {
+      const classes = targetChars[index].classList;
+      classes.toggle("correct", index < cursor);
+      classes.toggle("current", index === cursor);
+      classes.toggle("pending", index > cursor);
+    }
+    renderedCursor = cursor;
   }
 
   function followTargetProgress(force = false) {
-    if (!currentLesson.long) return;
     const focus = el.target.querySelector(".target-char.current") || (cursor ? el.target.lastElementChild : null);
     if (!focus) {
       if (force) el.target.scrollTo({ top: 0, behavior: "auto" });
@@ -286,50 +327,46 @@
     el.state.textContent = label;
     el.state.dataset.state = state;
   }
-  function setFeedback(message, tone = "neutral") { el.feedback.textContent = message; el.feedback.dataset.tone = tone; }
+  function setFeedback(message, tone = "neutral", announce = true) {
+    el.feedback.textContent = message;
+    el.feedback.dataset.tone = tone;
+    if (announce) el.announcement.textContent = message;
+  }
   function clearKeyboardTargets() { document.querySelectorAll(".key.target").forEach((node) => node.classList.remove("target")); }
 
   function updateFocus() {
     clearKeyboardTargets();
     const item = sequence[cursor];
     updateHands(item);
-    if (!item) { el.nextKey.textContent = "✓"; return; }
+    if (!item) {
+      el.nextKey.textContent = "✓";
+      el.fingerName.textContent = "本轮完成";
+      el.fingerHint.textContent = "双手回到基准位。";
+      return;
+    }
     const finger = FINGER_INFO[FINGER_BY_CODE[item.code]] || FINGER_INFO["left-index"];
     const shiftCode = item.requiresShift ? getShiftCode(item.code) : "";
-    el.focusLabel.textContent = "当前该用";
     el.nextKey.textContent = formatExpected(item);
     el.fingerName.textContent = finger.name;
-    el.fingerHint.textContent = item.requiresShift ? `${finger.hint} · 另一只手按住${formatKey(shiftCode)}` : finger.hint;
+    el.fingerHint.textContent = item.requiresShift ? `另一只手用小指按住${formatKey(shiftCode)}。` : `${finger.name}负责 ${finger.hint}。`;
     el.fingerDot.style.background = finger.color;
-    el.fingerDot.style.boxShadow = `0 0 0 5px color-mix(in srgb, ${finger.color} 15%, transparent), 0 0 22px ${finger.color}`;
     const key = document.querySelector(`.key[data-code="${item.code}"]`);
     if (key) key.classList.add("target");
     if (shiftCode) document.querySelector(`.key[data-code="${shiftCode}"]`)?.classList.add("target");
   }
 
-  function updateImeFocus() {
-    clearKeyboardTargets();
-    updateHands(null);
-    el.focusLabel.textContent = "当前模式";
-    el.fingerName.textContent = "中文输入法";
-    el.fingerHint.textContent = "使用拼音或双拼，在输入区逐字校验";
-    el.nextKey.textContent = active ? "输入中" : "中文";
-    el.fingerDot.style.background = "var(--accent)";
-    el.fingerDot.style.boxShadow = "0 0 0 5px rgba(233,168,76,.14), 0 0 22px rgba(233,168,76,.45)";
-  }
-
   function updateImeProgress() {
     const total = [...currentLesson.text].length;
     el.imeInputCount.textContent = `${cursor} / ${total}`;
-    if (!active) el.imeProgressHint.textContent = "点击开始后，可用拼音或双拼输入。";
-    else if (cursor === total) el.imeProgressHint.textContent = "文章已完成。";
+    if (finishedAt) el.imeProgressHint.textContent = "文章已完成。";
+    else if (!active) el.imeProgressHint.textContent = "开始练习后，可用中文输入法跟打。";
     else el.imeProgressHint.textContent = `已核对 ${cursor} 个字，保持自然节奏。`;
   }
 
   function updateSessionStats() {
-    const pct = sequence.length ? Math.round((cursor / sequence.length) * 100) : 0;
+    const pct = sequence.length ? Math.floor((cursor / sequence.length) * 100) : 0;
     el.accuracy.textContent = correct + mistakes ? `${getAccuracy()}%` : "—";
-    el.speed.textContent = startedAt && correct ? (isImeLesson() ? `${getCpm()} 字/分` : `${getWpm()} WPM`) : "—";
+    el.speed.textContent = startedAt && correct ? formatSpeed(getSpeed()) : "—";
     el.mistakes.textContent = String(mistakes);
     el.progress.textContent = `${pct}%`;
     el.progressBar.style.width = `${pct}%`;
@@ -338,20 +375,16 @@
 
   function renderPractice(followTarget = false) {
     if (currentLesson.stageEnds) {
-      const stage = Math.min(2, currentLesson.stageEnds.findIndex((end) => cursor < end) === -1
-        ? 2 : currentLesson.stageEnds.findIndex((end) => cursor < end));
-      el.lessonKicker.textContent = `${currentLesson.step} · ${stage + 1}/3 ${STAGE_NAMES[stage]}`;
+      const currentStage = currentLesson.stageEnds.findIndex((end) => cursor < end);
+      const stage = currentStage < 0 ? STAGE_NAMES.length - 1 : currentStage;
+      const [lessonNumber] = currentLesson.step.split(" · ");
+      el.lessonKicker.textContent = `${lessonNumber} · 阶段 ${stage + 1} / ${STAGE_NAMES.length} · ${STAGE_NAMES[stage]}`;
     }
-    if (isImeLesson()) {
-      renderImeTarget();
-      updateImeFocus();
-      updateImeProgress();
-    } else {
-      renderTarget();
-      updateFocus();
-    }
+    renderTarget();
+    if (isImeLesson()) updateImeProgress();
+    else updateFocus();
     updateSessionStats();
-    if (currentLesson.long && (active || followTarget)) {
+    if (active || followTarget) {
       window.requestAnimationFrame(() => followTargetProgress(followTarget));
     }
   }
@@ -360,77 +393,76 @@
     const ime = isImeLesson();
     document.body.classList.toggle("ime-mode", ime);
     el.imePractice.hidden = !ime;
-    el.imeInput.disabled = true;
-    el.imeInput.value = "";
-    el.targetLabel.textContent = ime
-      ? "切换中文输入法后，在下方输入框逐字输入。全文可滚动阅读，练习时会自动跟随。"
-      : currentLesson.long
-        ? "全文可滚动阅读；开始练习后会自动跟随当前字符。"
-        : "跟着节奏按，不必用力。";
     el.notice.textContent = ime
-      ? "中文长文请切换到中文输入法。拼音和双拼方案不同，因此本模式校验最终输入文字，不高亮具体拼音键位。"
-      : "英文、数字和符号课程请使用英文 QWERTY 键盘。符号课程会要求正确使用 Shift；网页会判断按键位置，无法直接识别你实际用了哪根手指。";
+      ? "中文课程支持拼音、双拼等输入法，按提交后的文字校验。"
+      : "请使用实体 QWERTY 键盘。指法图提供建议，页面会校验按键。";
   }
 
   function selectLesson(lesson) {
-    $("lesson-dialog").close();
+    const fromDialog = lessonDialog.open;
+    if (fromDialog) lessonDialog.close();
     currentLesson = lesson;
     sequence = isImeLesson() ? [...lesson.text] : sequenceFromText(lesson.text);
-    cursor = 0; active = false; startedAt = 0; correct = 0; mistakes = 0;
-    imeComposing = false; lastImeValue = "";
     updateLessonModeUi();
     el.lessonKicker.textContent = lesson.step;
     el.lessonTitle.textContent = lesson.title;
-    el.lessonDescription.textContent = lesson.description;
-    el.start.textContent = "开始练习";
-    setState("准备开始", "ready");
-    setFeedback(isImeLesson() ? "点击“开始练习”，然后在输入框中输入文章。" : "点击“开始练习”，然后直接用键盘输入。");
-    el.target.scrollTop = 0;
-    renderLessons(); renderPractice();
+    el.lessonDescription.textContent = lesson.description.replaceAll("F / J", "F\u00a0/\u00a0J");
+    buildTarget();
+    resetPractice(isImeLesson() ? "开始后，在输入框里跟打文章。" : "开始后，用实体键盘跟打。");
+    renderLessons();
+    if (fromDialog) $("practice").focus();
   }
 
   function startPractice() {
-    if (cursor >= sequence.length) restartPractice();
+    if (active) return;
+    if (finishedAt) resetPractice("");
     active = true;
-    if (!startedAt) startedAt = Date.now();
+    startedAt = Date.now();
     el.start.textContent = "练习中…";
+    el.start.disabled = true;
     setState("正在练习", "active");
     if (isImeLesson()) {
       el.imeInput.disabled = false;
-      window.setTimeout(() => el.imeInput.focus(), 0);
-      setFeedback("使用你的中文输入法逐字输入；若不一致，修改后再继续。", "neutral");
+      el.imeInput.focus();
+      setFeedback("用中文输入法跟打，发现错字时先改正。");
     } else {
-      setFeedback("只注意下一键和该用的手指。按错了就慢一点重来。", "neutral");
+      el.target.focus({ preventScroll: true });
+      setFeedback("用提示中的手指按下当前键。");
     }
     renderPractice(true);
   }
 
-  function restartPractice() {
-    cursor = 0; active = false; startedAt = 0; correct = 0; mistakes = 0;
+  function resetPractice(message) {
+    cursor = 0; active = false; startedAt = 0; finishedAt = 0; correct = 0; mistakes = 0;
     imeComposing = false; lastImeValue = "";
     el.imeInput.value = "";
     el.imeInput.disabled = true;
+    el.start.disabled = false;
     el.start.textContent = "开始练习";
     setState("准备开始", "ready");
-    setFeedback(isImeLesson() ? "已重置。开始后，在输入框中从第一个字输入。" : "已重置。按开始后，先把 F / J 摸准。");
+    setFeedback(message);
     el.target.scrollTop = 0;
     renderPractice();
   }
 
   function completePractice() {
     active = false;
-    el.imeInput.disabled = true;
-    const speed = isImeLesson() ? getCpm() : getWpm();
-    const speedLabel = isImeLesson() ? `${speed} 字/分` : `${speed} WPM`;
+    finishedAt = Date.now();
+    const speed = getSpeed();
     const accuracy = getAccuracy();
     progress.completed += 1;
     if (isImeLesson()) progress.bestCpm = Math.max(progress.bestCpm || 0, speed);
     else progress.bestWpm = Math.max(progress.bestWpm || 0, speed);
     if (!progress.completedLessons.includes(currentLesson.id)) progress.completedLessons.push(currentLesson.id);
     saveProgress();
+    el.start.disabled = false;
     el.start.textContent = "再练一次";
+    if (isImeLesson()) {
+      el.start.focus({ preventScroll: true });
+      el.imeInput.disabled = true;
+    }
     setState("本轮完成", "complete");
-    setFeedback(`完成：${accuracy}% 正确率，${speedLabel}。${accuracy >= 96 ? "可以进入下一课。" : "建议再来一遍，先把正确率提到 96%。"}`, "success");
+    setFeedback(`正确率 ${accuracy}%，速度 ${formatSpeed(speed)}。${accuracy >= 96 ? "可以进入下一课。" : "可以重练一轮，先把正确率练到 96%。"}`, "success");
     renderLessons(); renderHistory(); renderPractice(true);
   }
 
@@ -439,7 +471,6 @@
     if (!key) return;
     window.clearTimeout(keyFlashTimers.get(code));
     key.classList.remove("key-correct", "key-wrong");
-    void key.offsetWidth;
     key.classList.add(kind);
     const timer = window.setTimeout(() => {
       key.classList.remove(kind);
@@ -449,8 +480,8 @@
   }
 
   function handleKeydown(event) {
-    if ($("lesson-dialog").open) return;
-    if (isImeLesson() || !active || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (lessonDialog.open || isImeLesson() || !active || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target instanceof Element && event.target.closest("button, a, input, textarea, select")) return;
     const expected = sequence[cursor];
     if (!expected) return;
     if (event.code === "Backspace") {
@@ -460,13 +491,14 @@
     }
     if (!FINGER_BY_CODE[event.code]) return;
     event.preventDefault();
+    if (event.repeat) return;
     const shiftMatches = Boolean(event.shiftKey) === Boolean(expected.requiresShift);
     if (event.code === expected.code && shiftMatches) {
       correct += 1;
       cursor += 1;
       flashKey(event.code, "key-correct");
       if (cursor === sequence.length) { completePractice(); return; }
-      setFeedback("对，手指回到基准位，再准备下一键。", "success");
+      setFeedback("保持节奏，接着按下一键。", "success", false);
     } else {
       mistakes += 1;
       progress.errorCounts[event.code] = (progress.errorCounts[event.code] || 0) + 1;
@@ -493,12 +525,17 @@
   function handleImeInput() {
     if (!active || !isImeLesson() || imeComposing) return;
     const { matched, typedChars, expectedChars } = getImeMatchLength(el.imeInput.value, currentLesson.text);
-    const added = Math.max(0, typedChars.length - [...lastImeValue].length);
-    if (matched < typedChars.length && added) {
-      mistakes += added;
-      setFeedback(`第 ${matched + 1} 个字应为「${expectedChars[matched] || "结束"}」，请修改后继续。`, "error");
+    const previousChars = [...lastImeValue];
+    let unchanged = 0;
+    while (unchanged < typedChars.length && typedChars[unchanged] === previousChars[unchanged]) unchanged += 1;
+    if (matched < typedChars.length) {
+      if (unchanged < typedChars.length) mistakes += typedChars.length - Math.max(matched, unchanged);
+      const message = matched === expectedChars.length
+        ? "正文已输入完，请删掉末尾多输入的文字。"
+        : `第 ${matched + 1} 个字应为「${expectedChars[matched]}」，请修改后继续。`;
+      setFeedback(message, "error", unchanged < typedChars.length);
     } else if (matched > cursor) {
-      setFeedback("正确，保持自然节奏继续。", "success");
+      setFeedback("保持节奏，接着输入。", "success", false);
     }
     cursor = matched;
     correct = matched;
@@ -526,27 +563,44 @@
   }
 
   function toggleBlindMode() {
-    blindMode = !blindMode;
-    document.body.classList.toggle("blind-mode", blindMode);
-    el.blindToggle.textContent = `盲打模式：${blindMode ? "开" : "关"}`;
-    el.blindToggle.setAttribute("aria-pressed", String(blindMode));
+    document.body.classList.toggle("blind-mode", el.blindToggle.checked);
+  }
+
+  function syncCourseLocation() {
+    if (compactLayout.matches) {
+      lessonDialog.appendChild(courseContent);
+    } else {
+      if (lessonDialog.open) lessonDialog.close();
+      $("course-sidebar").appendChild(courseContent);
+    }
   }
 
   function resetAllProgress() {
     if (!window.confirm("确定清除累计完成次数、速度和错键记录吗？")) return;
-    progress = { ...DEFAULT_PROGRESS };
+    progress = emptyProgress();
     saveProgress();
     renderLessons(); renderHistory();
     setFeedback("累计进度已清除；当前这一轮练习仍可继续。", "neutral");
   }
 
   el.start.addEventListener("click", startPractice);
-  $("choose-lesson").addEventListener("click", () => $("lesson-dialog").showModal());
-  $("close-lessons").addEventListener("click", () => $("lesson-dialog").close());
-  el.restart.addEventListener("click", restartPractice);
+  $("choose-lesson").addEventListener("click", () => {
+    lessonDialog.showModal();
+    const currentButton = lessonButtons.get(currentLesson.id);
+    if (currentButton) currentButton.focus();
+  });
+  $("close-lessons").addEventListener("click", () => lessonDialog.close());
+  lessonDialog.addEventListener("close", () => {
+    if (active) (isImeLesson() ? el.imeInput : el.target).focus({ preventScroll: true });
+  });
+  compactLayout.addEventListener("change", syncCourseLocation);
+  el.restart.addEventListener("click", () => resetPractice("本轮已重置，点击「开始练习」再来一轮。"));
   el.next.addEventListener("click", nextLesson);
   el.weakButton.addEventListener("click", startWeakKeyPractice);
-  el.blindToggle.addEventListener("click", toggleBlindMode);
+  el.blindToggle.addEventListener("change", toggleBlindMode);
+  el.blindToggle.addEventListener("click", (event) => {
+    if (event.detail && active && !isImeLesson()) el.target.focus({ preventScroll: true });
+  });
   el.resetProgress.addEventListener("click", resetAllProgress);
   el.imeInput.addEventListener("compositionstart", () => { imeComposing = true; });
   el.imeInput.addEventListener("compositionend", () => {
@@ -563,6 +617,8 @@
 
   renderHands();
   renderKeyboard();
+  renderLessonDirectory();
+  syncCourseLocation();
   renderHistory();
   selectLesson(LESSONS[0]);
 })();
