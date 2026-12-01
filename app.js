@@ -126,10 +126,13 @@
   const lessonDialog = $("lesson-dialog");
   const courseContent = $("course-content");
   const statsDialog = $("stats-dialog");
-  const statsPanel = $("stats-panel");
-  const narrowLayout = window.matchMedia("(max-width: 680px)");
-  const compactLayout = window.matchMedia("(max-width: 1090px)");
+  const compactLayout = window.matchMedia("(max-width: 820px)");
   const lessonButtons = new Map();
+  const flatStage = $("flat-stage");
+  const threeStage = $("three-stage");
+  const viewToggle = $("view-toggle");
+  let scene3d;
+  let using3d = false;
 
   let progress = loadProgress();
   let currentLesson = LESSONS[0];
@@ -187,7 +190,7 @@
   let handPressTimer;
 
   function measureKeyboard() {
-    const bounds = $("keyboard-stage").getBoundingClientRect();
+    const bounds = flatStage.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const keys = {};
     el.keyboard.querySelectorAll(".key").forEach((key) => {
@@ -264,15 +267,47 @@
   }
 
   function updateHands(item) {
-    if (!keyboardGeometry) return;
     const targets = handTargets(item);
     const contacts = handTargets(pressedHandItem);
-    // A finger finishing a press briefly takes precedence over its next cue.
-    $("hand-shapes").innerHTML = HANDS.map((hand) => drawHand(hand, targets, contacts)).join("");
     const finger = item && FINGER_INFO[FINGER_BY_CODE[item.code]];
-    $("hand-guide").setAttribute("aria-label", finger
+    const description = finger
       ? `${finger.name}移向${formatExpected(item)}${item.requiresShift ? "，另一只手小指按 Shift" : ""}`
-      : "双手回到键盘基准位");
+      : "双手回到键盘基准位";
+    if (using3d) {
+      scene3d.setPose(targets, contacts);
+      threeStage.setAttribute("aria-label", description);
+    } else if (keyboardGeometry) {
+      $("hand-shapes").innerHTML = HANDS.map((hand) => drawHand(hand, targets, contacts)).join("");
+      $("hand-guide").setAttribute("aria-label", description);
+    }
+  }
+
+  function syncSceneVisibility() {
+    scene3d?.setVisible(using3d && !isImeLesson() && !el.blindToggle.checked);
+  }
+
+  function setView(show3d) {
+    using3d = show3d;
+    threeStage.hidden = !show3d;
+    flatStage.hidden = show3d;
+    viewToggle.textContent = show3d ? "平面视图" : "立体视图";
+    syncSceneVisibility();
+    if (!isImeLesson()) updateHands(sequence[cursor]);
+  }
+
+  async function loadScene() {
+    try {
+      const { createKeyboardScene } = await import("./keyboard-scene.js?v=3d-1");
+      scene3d = await createKeyboardScene(threeStage, KEYBOARD_ROWS, {
+        onContextLost() {
+          setView(false);
+        }
+      });
+      viewToggle.hidden = false;
+      setView(true);
+    } catch {
+      // The practice and its flat diagram remain available without WebGL2 or model assets.
+    }
   }
 
   function showHandPress(item) {
@@ -475,6 +510,7 @@
     const ime = isImeLesson();
     document.body.classList.toggle("ime-mode", ime);
     el.imePractice.hidden = !ime;
+    syncSceneVisibility();
     el.notice.textContent = ime
       ? "中文课程支持拼音、双拼等输入法，按提交后的文字校验。"
       : "请使用实体 QWERTY 键盘。指法图提供建议，页面会校验按键。";
@@ -551,6 +587,7 @@
   }
 
   function flashKey(code, kind) {
+    if (using3d) scene3d.flash(code, kind === "key-correct");
     const key = document.querySelector(`.key[data-code="${code}"]`);
     if (!key) return;
     window.clearTimeout(keyFlashTimers.get(code));
@@ -649,6 +686,7 @@
 
   function toggleBlindMode() {
     document.body.classList.toggle("blind-mode", el.blindToggle.checked);
+    syncSceneVisibility();
   }
 
   function syncCourseLocation() {
@@ -657,15 +695,6 @@
     } else {
       if (lessonDialog.open) lessonDialog.close();
       $("course-sidebar").appendChild(courseContent);
-    }
-  }
-
-  function syncStatsLocation() {
-    if (narrowLayout.matches) {
-      statsDialog.appendChild(statsPanel);
-    } else {
-      if (statsDialog.open) statsDialog.close();
-      $("stats-sidebar").appendChild(statsPanel);
     }
   }
 
@@ -692,7 +721,10 @@
   $("show-stats").addEventListener("click", () => statsDialog.showModal());
   $("close-stats").addEventListener("click", () => statsDialog.close());
   statsDialog.addEventListener("close", restorePracticeFocus);
-  narrowLayout.addEventListener("change", syncStatsLocation);
+  viewToggle.addEventListener("click", () => {
+    setView(!using3d);
+    restorePracticeFocus();
+  });
   compactLayout.addEventListener("change", syncCourseLocation);
   el.restart.addEventListener("click", () => resetPractice("本轮已重置，点击「开始练习」再来一轮。"));
   el.next.addEventListener("click", nextLesson);
@@ -716,10 +748,10 @@
   document.addEventListener("keydown", handleKeydown);
 
   renderKeyboard();
-  new ResizeObserver(measureKeyboard).observe($("keyboard-stage"));
+  new ResizeObserver(measureKeyboard).observe(flatStage);
   renderLessonDirectory();
   syncCourseLocation();
-  syncStatsLocation();
   renderHistory();
   selectLesson(LESSONS[0]);
+  loadScene();
 })();
